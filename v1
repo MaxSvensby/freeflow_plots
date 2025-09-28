@@ -1,0 +1,355 @@
+local DataStoreService = game:GetService("DataStoreService")
+local tycoonDataStore = DataStoreService:GetDataStore("TycoonData")
+
+local Players = game:GetService("Players")
+
+local events = game:GetService("ReplicatedStorage"):WaitForChild("Events")
+local updateCashEvent = events:WaitForChild("UpdateCash")
+local addInventoryItemEvent = events:WaitForChild("AddInventoryItem")
+local updateInventoryEvent = events:WaitForChild("UpdateInventory")
+local updatePetInventoryEvent = events:WaitForChild("UpdatePetInventory")
+local addPetToInventory = events:WaitForChild("AddPetToInventory")
+local removeMoneyEvent = events:WaitForChild("RemoveMoney")
+local reloadShopEvent = events:WaitForChild("ReloadShop")
+
+local Item = require(game.ServerScriptService.Main.Item)
+local RebirthManager = require(game.ReplicatedStorage.Tables.Rebirths)
+
+local PlotOwnerLogic = {}
+
+local starterCash = 100 -- The starting cash amount for new players
+local starterItems = {
+	{Name = "Iron Dropper", Amount = 1}, -- Example item in the starter bundle
+	{Name = "Conveyor", Amount = 3}, -- Add more items to the starter bundle as needed
+	{Name = "Basic Sell Blue", Amount = 1}
+}
+
+local function iterateItems(name)
+	for _, i in game.ReplicatedStorage.Items:GetChildren() do
+		if i:FindFirstChild(name) then
+			return i:FindFirstChild(name)
+		end
+	end
+	return game.ReplicatedStorage.Upgrades:FindFirstChild(name)
+end
+
+local function isTableEmpty(tbl)
+	for _ in pairs(tbl) do
+		return false
+	end
+	return true
+end
+
+function PlotOwnerLogic.loadTycoonData(player, tycoonFolder)
+	local playerName = player.Name
+	local ownerValue = tycoonFolder:FindFirstChild("Owner")
+	local ownerPart = tycoonFolder:FindFirstChild("Buildings").OwnerDoor
+
+	local success, tycoonData = pcall(function()
+		return tycoonDataStore:GetAsync(player.UserId)
+	end)
+	print(tycoonData)
+	if success and tycoonData then
+		if ownerValue and ownerValue.Value == playerName then
+
+			-- Load PlacedItems
+			local placedItemsFolder = tycoonFolder:FindFirstChild("PlacedItems") or Instance.new("Folder", tycoonFolder)
+			placedItemsFolder.Name = "PlacedItems" -- Ensure the folder exists
+
+			-- Clear any existing items to avoid duplicates
+			for _, item in pairs(placedItemsFolder:GetChildren()) do
+				item:Destroy()
+			end
+
+			-- Iterate through the saved buildings
+			for _, itemData in pairs(tycoonData.Buildings) do
+				local cloneItem = iterateItems(itemData.Name):Clone()
+				cloneItem.Parent = tycoonFolder.PlacedItems
+
+				local relativeCFrame = CFrame.new(
+					itemData.CFrame.Position.X,
+					itemData.CFrame.Position.Y,
+					itemData.CFrame.Position.Z
+				) * CFrame.Angles(
+					math.rad(itemData.CFrame.Rotation.X),
+					math.rad(itemData.CFrame.Rotation.Y),
+					math.rad(itemData.CFrame.Rotation.Z)
+				)
+
+				local globalCFrame = ownerPart.CFrame * relativeCFrame
+				cloneItem:SetPrimaryPartCFrame(globalCFrame)
+			end
+
+
+			for inventoryItem, amount  in pairs(tycoonData.Inventory) do
+				addInventoryItemEvent:FireClient(player, inventoryItem, amount)
+			end
+
+			for _,i in pairs(tycoonData.PetInventory) do
+				for petName, petTable in i do
+					addPetToInventory:FireClient(player, petName, petTable)
+				end
+			end
+
+			-- Load cash value
+			local cashValue = player.leaderstats:FindFirstChild("Cash")
+			if cashValue then
+				cashValue.Value = tycoonData.Cash -- Load the cash value from saved data
+			end
+			
+			local rebirthValue = player.leaderstats:FindFirstChild("Rebirths")
+			if rebirthValue then
+				rebirthValue.Value = tycoonData.Credibilities.Rebirths	-- Load the cash value from saved data
+			end
+			
+			local dropsCollectedValue = tycoonFolder:FindFirstChild("DropsCollected")
+			if dropsCollectedValue then
+				dropsCollectedValue.Value = tycoonData.Credibilities.DropsCollected
+			end
+
+		end
+
+	end
+end
+
+
+function PlotOwnerLogic.ownerPartHit(hit, tycoonFolder, ownerPart)
+	local player = Players:GetPlayerFromCharacter(hit.Parent)
+	if player then
+		local ownerValue = tycoonFolder:FindFirstChild("Owner")
+
+
+		if not ownerValue or ownerValue.Value == "" then
+			local playerHasATycoon = false
+			for _,i in workspace["Tycoon's"]:GetChildren() do
+				if i.Owner.Value == player.Name then
+					playerHasATycoon = true
+				end
+			end
+			if playerHasATycoon == false then
+				ownerValue.Value = player.Name  -- Set the player as the owner
+				ownerPart.SurfaceGui.TextLabel.Text = player.Name.."'s Tycoon"
+				local success, tycoonData = pcall(function()
+					return tycoonDataStore:GetAsync(player.UserId)
+				end)
+
+
+				if success and tycoonData and not isTableEmpty(tycoonData) then
+
+					updateCashEvent:FireClient(player)
+
+					PlotOwnerLogic.loadTycoonData(player, tycoonFolder)  -- Load the player's tycoon data
+					
+					reloadShopEvent:FireClient(player)
+				else
+					if ownerValue and ownerValue.Value == player.Name then
+						print(player.Name .. " is new, giving starter bundle.")
+
+						-- Set the player's starting cash
+						local cashValue = player.leaderstats:FindFirstChild("Cash")
+						if cashValue then
+							cashValue.Value = starterCash
+						end
+
+						-- Give the player their starter items
+						for _, item in pairs(starterItems) do
+							-- Update their inventory with starter items
+							addInventoryItemEvent:FireClient(player, item.Name, item.Amount)
+						end
+						updateCashEvent:FireClient(player)
+					end
+				end
+			end
+		end
+	end
+end
+
+function PlotOwnerLogic.resetPlot(player, ownerPart, tycoonFolder, inventory, petInventory)
+	if tycoonFolder.Owner.Value == player.Name then
+		local placedItemsFolder = tycoonFolder:FindFirstChild("PlacedItems")
+		if placedItemsFolder then
+			for _, item in pairs(placedItemsFolder:GetChildren()) do
+				item:Destroy()
+			end
+		end
+
+		-- Reset inventory data
+		inventory = {}
+		petInventory = {}
+
+		-- Reset the Owner value
+		local ownerValue = tycoonFolder:FindFirstChild("Owner")
+		if ownerValue then
+			ownerValue.Value = "" -- Clear the owner
+		end
+
+		-- Reset the OwnerDoor label
+		if ownerPart then
+			ownerPart.SurfaceGui.TextLabel.Text = "Not Claimed"
+		end
+	end
+end
+
+function PlotOwnerLogic.rebirth(player, tycoonFolder, inventory)
+	if tycoonFolder == -1 and inventory == nil then
+		player.leaderstats.Rebirths.Value -= 1
+		return
+	elseif tycoonFolder == 1 and inventory == nil then
+		player.leaderstats.Rebirths.Value += 1
+		return
+	end
+	if tycoonFolder.Owner.Value == player.Name then
+		local placedItemsFolder = tycoonFolder:FindFirstChild("PlacedItems")
+		if placedItemsFolder then
+			for _, item in pairs(placedItemsFolder:GetChildren()) do
+				item:Destroy()
+			end
+		end
+		
+		player.leaderstats.Rebirths.Value += 1
+		
+		local rebirthsValues = RebirthManager.get(tostring(player.leaderstats.Rebirths.Value))
+		
+		print(rebirthsValues)
+		
+		tycoonFolder:FindFirstChild("DropsCollected").Value = 0
+		player.leaderstats.Cash.Value = rebirthsValues[2]
+		
+		inventory = {} -- it doesnt reset
+	end
+end
+
+function PlotOwnerLogic.saveTycoonData(player, tycoonFolder, inventory, petInventory, petsUnlocked, petsEquipped)
+	local playerName = player.Name
+	local ownerValue = tycoonFolder:FindFirstChild("Owner")
+	local ownerPart = tycoonFolder:FindFirstChild("Buildings").OwnerDoor
+
+	if ownerValue and ownerValue.Value == playerName then
+		local tycoonData = {
+			Cash = player.leaderstats.Cash.Value,
+			Credibilities = {DropsCollected = tycoonFolder:FindFirstChild("DropsCollected").Value, Rebirths = player.leaderstats.Rebirths.Value},
+			Buildings = {},
+			Inventory = inventory,
+			PetInventory = petInventory,
+			PetsUnlocked = petsUnlocked,
+			PetsEquipped = petsEquipped
+		}
+
+
+		-- Save placed items
+		local placedItemsFolder = tycoonFolder:FindFirstChild("PlacedItems")
+		if placedItemsFolder then
+			for _, item in pairs(placedItemsFolder:GetChildren()) do
+
+				local relativeCFrame = ownerPart.CFrame:ToObjectSpace(item.PrimaryPart.CFrame)
+
+				local x, y, z = relativeCFrame:ToOrientation()
+
+				local itemData = {
+					Name = item.Name,
+					CFrame = {
+						Position = {X = relativeCFrame.X, Y = relativeCFrame.Y, Z = relativeCFrame.Z},
+						Rotation = {X = math.deg(x), Y = math.deg(y), Z = math.deg(z)} -- Convert orientation to degrees
+					}
+				}
+
+				table.insert(tycoonData.Buildings, itemData) -- Add the item data to Buildings
+
+			end
+		end
+		
+		-- Save to DataStore
+
+		local success, err = pcall(function()
+			tycoonDataStore:SetAsync(player.UserId, tycoonData)
+		end)
+
+		print(tycoonData)
+
+		if not success then
+			warn("Failed to save tycoon data for player: " .. playerName .. " - " .. tostring(err))
+		else
+			print("Saving data for player: " .. playerName)
+		end
+
+		-- Reset when leave
+	end
+end
+
+function PlotOwnerLogic.onPlayerAdded(player)
+
+	if not player:FindFirstChild("leaderstats") then
+		local leaderstats = Instance.new("Model", player)
+		leaderstats.Name = "leaderstats"
+
+		local cash = Instance.new("NumberValue", leaderstats)
+		cash.Name = "Cash"
+		cash.Value = 0
+		
+		local rebirths = Instance.new("NumberValue", leaderstats)
+		rebirths.Name = "Rebirths"
+		rebirths.Value = 0
+	end
+
+end
+
+local adminUserId = ...
+
+function PlotOwnerLogic.chatReset(player)
+	if player.UserId == adminUserId then
+		player.Chatted:Connect(function(message)
+			local args = message:split(" ")
+			if args[1] == "!reset" then
+				local targetPlayerName = args[2]
+				local targetPlayer = Players:FindFirstChild(targetPlayerName)
+
+				if targetPlayer then
+					-- Use an empty table to reset data instead of `nil`
+					local success, err = pcall(function()
+						return tycoonDataStore:SetAsync(targetPlayer.UserId, {}) -- Reset data to empty table
+					end)
+
+					if success then
+						print("Data reset for player: " .. targetPlayer.Name)
+					else
+						warn("Failed to reset data: " .. tostring(err))
+					end
+				else
+					print("Player not found: " .. targetPlayerName)
+				end
+				
+			elseif args[1] == "/give" then
+				local targetPlayerName = args[2]
+				local targetPlayer = Players:FindFirstChild(targetPlayerName)
+				
+				if targetPlayer then
+					Item.Money(targetPlayer, - tonumber(args[3])) 
+				end
+			elseif args[1] == "/rebirth" then
+				local targetPlayerName = args[2]
+				local targetPlayer = Players:FindFirstChild(targetPlayerName)
+
+				if targetPlayer then
+					PlotOwnerLogic.rebirth(targetPlayer, tonumber(args[3]), nil)
+				end
+			elseif args[1] == "/collectDrops" then
+				local targetPlayerName = args[2]
+				local targetPlayer = Players:FindFirstChild(targetPlayerName)
+
+				if targetPlayer then
+					local tycFold
+					for _,i in game.Workspace["Tycoon's"]:GetChildren() do
+						if targetPlayerName == i.Owner.Value then
+							tycFold = i
+							break
+						end
+					end
+					
+					tycFold.DropsCollected.Value += tonumber(args[3])
+				end
+			end
+		end)
+	end
+end
+
+return PlotOwnerLogic
